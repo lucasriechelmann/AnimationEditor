@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>AnimationEditor.App</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\AnimationEditor.Core\AnimationEditor.Core.csproj" />
+    <ProjectReference Include="..\AnimationEditor.IO\AnimationEditor.IO.csproj" />
+    <ProjectReference Include="..\AnimationEditor.Viewport\AnimationEditor.Viewport.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Silk.NET.Windowing" Version="2.22.0" />
+    <PackageReference Include="Silk.NET.OpenGL" Version="2.22.0" />
+    <PackageReference Include="Silk.NET.Input" Version="2.22.0" />
+    <PackageReference Include="Hexa.NET.ImGui" Version="2.2.8.1" />
+    <PackageReference Include="Hexa.NET.ImGuizmo" Version="2.2.8.1" />
+  </ItemGroup>
+</Project>
