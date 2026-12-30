@@ -32,6 +32,7 @@ var dopeSheetPanel = new DopeSheetPanel();
 var curveEditorPanel = new CurveEditorPanel();
 var eventsPanel = new EventsPanel();
 bool initialDockLayoutBuilt = false;
+bool showShortcutsModal = false;
 
 const string OpenAssetFilter = "All Supported (*.fbx;*.glb;*.gltf;*.dae;*.animproj)\0*.fbx;*.glb;*.gltf;*.dae;*.animproj\0FBX Files (*.fbx)\0*.fbx\0glTF / GLB (*.glb;*.gltf)\0*.glb;*.gltf\0Animation Project (*.animproj)\0*.animproj\0All Files (*.*)\0*.*\0\0";
 const string AppendClipFilter = "Animation Clips (*.fbx;*.glb;*.gltf;*.anim)\0*.fbx;*.glb;*.gltf;*.anim\0Unity AnimationClip (*.anim)\0*.anim\0FBX Files (*.fbx)\0*.fbx\0glTF / GLB (*.glb;*.gltf)\0*.glb;*.gltf\0All Files (*.*)\0*.*\0\0";
@@ -179,6 +180,7 @@ window.Render += delta =>
         }
         if (io.KeyCtrl && ImGui.IsKeyPressed(ImGuiKey.Z)) state.Undo();
         if (io.KeyCtrl && ImGui.IsKeyPressed(ImGuiKey.Y)) state.Redo();
+        if (ImGui.IsKeyPressed(ImGuiKey.F1)) showShortcutsModal = true;
         if (ImGui.IsKeyPressed(ImGuiKey.K)) state.KeySelectedBone();
         if (ImGui.IsKeyPressed(ImGuiKey.Space)) state.IsPlaying = !state.IsPlaying;
         if (ImGui.IsKeyPressed(ImGuiKey.Comma)) state.StepFrame(-1);
@@ -192,6 +194,29 @@ window.Render += delta =>
         {
             if (ImGui.MenuItem("Open Rig / Project...", "Ctrl+O")) OpenRigDialog();
             if (ImGui.MenuItem("Append Clip (.fbx / .glb / .anim)...")) AppendClipDialog();
+            if (ImGui.BeginMenu("Recent Files"))
+            {
+                if (state.Preferences.RecentFiles.Count == 0)
+                {
+                    ImGui.MenuItem("(No recent files)", "", false, false);
+                }
+                else
+                {
+                    foreach (var recent in state.Preferences.RecentFiles.ToArray())
+                    {
+                        bool exists = File.Exists(recent);
+                        if (ImGui.MenuItem($"{Path.GetFileName(recent)}  ({Path.GetDirectoryName(recent)})", "", false, exists))
+                        {
+                            try { state.LoadAssetAsNewRig(recent); }
+                            catch (Exception ex) { state.StatusMessage = $"Failed to open recent: {ex.Message}"; }
+                        }
+                    }
+                    ImGui.Separator();
+                    if (ImGui.MenuItem("Clear Recent Files"))
+                        state.Preferences.ClearRecentFiles();
+                }
+                ImGui.EndMenu();
+            }
             ImGui.Separator();
             if (ImGui.MenuItem("Save Project (.animproj)...", "Ctrl+S", false, state.ActiveRig != null)) SaveProjectDialog();
             if (ImGui.BeginMenu("Export Active Clip", state.ActiveRig != null && state.ActiveClip != null))
@@ -260,6 +285,11 @@ window.Render += delta =>
                 state.RenderOptions.OnionSkinEnabled = ghost;
             ImGui.EndMenu();
         }
+        if (ImGui.BeginMenu("Help"))
+        {
+            if (ImGui.MenuItem("Keyboard Shortcuts", "F1")) showShortcutsModal = true;
+            ImGui.EndMenu();
+        }
 
         // Right-aligned status summary in menu bar
         string status = $"{state.StatusMessage}   |   {io.Framerate:F0} FPS";
@@ -307,6 +337,21 @@ window.Render += delta =>
     }
     ImGui.End();
 
+    if (showShortcutsModal)
+    {
+        ImGui.OpenPopup("Keyboard Shortcuts");
+        showShortcutsModal = false;
+    }
+
+    if (ImGui.BeginPopupModal("Keyboard Shortcuts", ImGuiWindowFlags.AlwaysAutoResize))
+    {
+        DrawShortcutsCheatSheet();
+        ImGui.Separator();
+        if (ImGui.Button("Close", new Vector2(120, 0)) || ImGui.IsKeyPressed(ImGuiKey.Escape))
+            ImGui.CloseCurrentPopup();
+        ImGui.EndPopup();
+    }
+
     imgui.Render();
 };
 
@@ -340,4 +385,43 @@ static unsafe void BuildDefaultDockLayout(uint dockspaceId)
     ImGuiP.DockBuilderDockWindow("Pose & IK", rightId);
     ImGuiP.DockBuilderDockWindow("Timeline & Curves", bottomId);
     ImGuiP.DockBuilderFinish(dockspaceId);
+}
+
+static void DrawShortcutsCheatSheet()
+{
+    if (ImGui.BeginTable("##ShortcutsTable", 2, ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg))
+    {
+        ImGui.TableSetupColumn("Shortcut", ImGuiTableColumnFlags.WidthFixed, 175f);
+        ImGui.TableSetupColumn("Action", ImGuiTableColumnFlags.WidthFixed, 340f);
+        ImGui.TableHeadersRow();
+
+        (string Key, string Desc)[] rows =
+        [
+            ("Alt + Left-Drag", "Orbit camera around target (Unity)"),
+            ("Right-Drag", "Free-look camera (+ WASD / Q / E fly, Shift boost)"),
+            ("Middle-Drag / Scroll", "Pan / Zoom camera"),
+            ("F", "Frame selected bone / character / curves"),
+            ("Q / W / E / R", "Gizmo: Select / Move / Rotate / Scale"),
+            ("X", "Toggle Local / World gizmo space"),
+            ("Space", "Play / Pause playback"),
+            (", / .", "Step Backward / Forward 1 frame"),
+            ("K", "Insert keyframe for selected bone"),
+            ("Ctrl+Z / Ctrl+Y", "Undo / Redo"),
+            ("Ctrl+C / Ctrl+V / Ctrl+D", "Copy / Paste / Duplicate Dope Sheet keys"),
+            ("Delete", "Delete selected Dope Sheet keys"),
+            ("Ctrl+Scroll (Timeline)", "Zoom timeline horizontally"),
+            ("Ctrl+O / Ctrl+S", "Open Asset / Save Project (.animproj)"),
+            ("Ctrl+E", "Quick Re-Export to last Unity / engine target"),
+            ("F1", "Open this Keyboard Shortcuts dialog")
+        ];
+
+        foreach (var (key, desc) in rows)
+        {
+            ImGui.TableNextRow();
+            ImGui.TableNextColumn(); ImGui.TextColored(new Vector4(0.45f, 0.82f, 1f, 1f), key);
+            ImGui.TableNextColumn(); ImGui.TextUnformatted(desc);
+        }
+
+        ImGui.EndTable();
+    }
 }

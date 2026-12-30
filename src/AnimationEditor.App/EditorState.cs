@@ -1,4 +1,5 @@
 using System.Numerics;
+using AnimationEditor.App.Platform;
 using AnimationEditor.Core.Commands;
 using AnimationEditor.Core.Editing;
 using AnimationEditor.Core.Evaluation;
@@ -44,6 +45,7 @@ public sealed class EditorState
 
     public string? LastProjectPath { get; private set; }
     public string? LastExportPath { get; private set; }
+    public UserPreferences Preferences { get; } = UserPreferences.Load();
 
     public CommandHistory History { get; } = new();
     public bool AutoKeyEnabled { get; set; } = false;
@@ -171,6 +173,7 @@ public sealed class EditorState
 
         EvaluateCurrentPose();
         RigChanged?.Invoke(ActiveRig);
+        Preferences.AddRecentFile(filePath);
         StatusMessage = $"Loaded rig '{ActiveRig.Name}' ({ActiveRig.Bones.Count} bones, {ActiveRig.Meshes.Count} meshes, {Clips.Count} clip(s))";
     }
 
@@ -207,6 +210,7 @@ public sealed class EditorState
         if (ActiveRig == null) throw new InvalidOperationException("No active rig to save.");
         AnimProjectCodec.Save(filePath, ActiveRig, Clips, ActiveClipIndex);
         LastProjectPath = filePath;
+        Preferences.AddRecentFile(filePath);
         StatusMessage = $"Saved project '{Path.GetFileName(filePath)}'.";
     }
 
@@ -223,6 +227,7 @@ public sealed class EditorState
         LastProjectPath = filePath;
         EvaluateCurrentPose();
         RigChanged?.Invoke(ActiveRig);
+        Preferences.AddRecentFile(filePath);
         StatusMessage = $"Loaded project '{Path.GetFileName(filePath)}' ({rig.Bones.Count} bones, {Clips.Count} clip(s)).";
     }
 

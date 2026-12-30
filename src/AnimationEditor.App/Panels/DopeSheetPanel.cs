@@ -7,13 +7,18 @@ using Hexa.NET.ImGui;
 namespace AnimationEditor.App.Panels;
 
 /// <summary>
-/// GPU-drawn interactive Dope Sheet timeline with zoom/pan, marquee selection, keyframe retiming, and Undo/Redo batching.
+/// GPU-drawn interactive Dope Sheet timeline with expandable Position/Rotation/Scale sub-rows,
+/// zoom/pan, marquee selection, drag-to-retime, Copy/Paste/Duplicate keys, range scaling, and Undo/Redo batching.
 /// </summary>
 public sealed class DopeSheetPanel
 {
     private readonly record struct DopeKeyId(string BonePath, float Time);
+    private readonly record struct VisibleRow(BoneTrack Track, int PropGroup); // PropGroup: -1 = Bone Summary, 0 = Pos, 1 = Rot, 2 = Scale
 
     private readonly HashSet<DopeKeyId> _selectedKeys = new();
+    private readonly HashSet<string> _expandedTracks = new(StringComparer.Ordinal);
+    private ClipEditorOps.KeyClipboard _clipboard = new();
+
     private bool _scrubbing;
     private bool _panning;
     private bool _draggingKeys;
@@ -25,6 +30,7 @@ public sealed class DopeSheetPanel
     private float _dragStartTime;
     private AnimationClip? _dragOriginSnapshot;
     private float _scrollY;
+    private float _customScaleFactor = 1.25f;
 
     public void DrawContent(EditorState state)
     {
@@ -57,12 +63,12 @@ public sealed class DopeSheetPanel
 
         ImGui.SameLine();
         int loopIdx = (int)state.LoopMode;
-        ImGui.SetNextItemWidth(88f);
+        ImGui.SetNextItemWidth(84f);
         if (ImGui.Combo("##LoopMode", ref loopIdx, "Loop\0Once\0PingPong\0"))
             state.LoopMode = (PlaybackLoopMode)loopIdx;
 
         ImGui.SameLine();
-        ImGui.SetNextItemWidth(95f);
+        ImGui.SetNextItemWidth(82f);
         float speed = state.PlaybackSpeed;
         if (ImGui.SliderFloat("##Speed", ref speed, 0.1f, 2.0f, "%.2fx"))
             state.PlaybackSpeed = speed;
@@ -71,15 +77,13 @@ public sealed class DopeSheetPanel
         ImGui.TextDisabled("|");
         ImGui.SameLine();
 
-        // Keying & editing tools
         if (state.AutoKeyEnabled) ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.75f, 0.22f, 0.22f, 1f));
         if (ImGui.Button(state.AutoKeyEnabled ? "Auto-Key ON" : "Auto-Key"))
             state.AutoKeyEnabled = !state.AutoKeyEnabled;
         if (state.AutoKeyEnabled) ImGui.PopStyleColor();
 
         ImGui.SameLine();
-        if (ImGui.Button("Key Bone (K)"))
-            state.KeySelectedBone();
+        if (ImGui.Button("Key (K)")) state.KeySelectedBone();
 
         ImGui.SameLine();
         bool snap = state.SnapToFrame;
@@ -88,10 +92,44 @@ public sealed class DopeSheetPanel
         ImGui.SameLine();
         if (ImGui.Button("Fit")) state.FrameTimelineToActiveClip();
 
+        // Key Copy / Paste / Scale / Delete controls
         ImGui.SameLine();
         ImGui.BeginDisabled(_selectedKeys.Count == 0 || clip == null);
-        if (ImGui.Button($"Del Keys ({_selectedKeys.Count})"))
-            DeleteSelectedKeys(state);
+        if (ImGui.Button("Copy")) CopySelectedKeys(state);
+        ImGui.EndDisabled();
+
+        ImGui.SameLine();
+        ImGui.BeginDisabled(_clipboard.IsEmpty || clip == null);
+        if (ImGui.Button("Paste")) PasteKeysAtPlayhead(state);
+        ImGui.EndDisabled();
+
+        ImGui.SameLine();
+        ImGui.BeginDisabled(_selectedKeys.Count < 2 || clip == null);
+        if (ImGui.Button("Scale...")) ImGui.OpenPopup("##ScaleKeysPopup");
+        ImGui.EndDisabled();
+
+        if (ImGui.BeginPopup("##ScaleKeysPopup"))
+        {
+            ImGui.TextUnformatted("Scale Selected Key Timing:");
+            if (ImGui.Button("0.5x (2x Faster)")) { ScaleSelectedKeys(state, 0.5f); ImGui.CloseCurrentPopup(); }
+            ImGui.SameLine();
+            if (ImGui.Button("0.75x")) { ScaleSelectedKeys(state, 0.75f); ImGui.CloseCurrentPopup(); }
+            ImGui.SameLine();
+            if (ImGui.Button("1.5x")) { ScaleSelectedKeys(state, 1.5f); ImGui.CloseCurrentPopup(); }
+            ImGui.SameLine();
+            if (ImGui.Button("2.0x (2x Slower)")) { ScaleSelectedKeys(state, 2.0f); ImGui.CloseCurrentPopup(); }
+
+            ImGui.Separator();
+            ImGui.SetNextItemWidth(120f);
+            ImGui.DragFloat("Custom", ref _customScaleFactor, 0.05f, 0.1f, 5.0f, "%.2fx");
+            ImGui.SameLine();
+            if (ImGui.Button("Apply")) { ScaleSelectedKeys(state, _customScaleFactor); ImGui.CloseCurrentPopup(); }
+            ImGui.EndPopup();
+        }
+
+        ImGui.SameLine();
+        ImGui.BeginDisabled(_selectedKeys.Count == 0 || clip == null);
+        if (ImGui.Button($"Del ({_selectedKeys.Count})")) DeleteSelectedKeys(state);
         ImGui.EndDisabled();
 
         ImGui.SameLine();
@@ -105,7 +143,23 @@ public sealed class DopeSheetPanel
         ImGui.EndDisabled();
 
         ImGui.SameLine();
-        ImGui.TextDisabled($"|  F {curFrame}/{totalFrames} ({state.CurrentTime:F2}s/{duration:F2}s)");
+        ImGui.TextDisabled($"| F {curFrame}/{totalFrames} ({state.CurrentTime:F2}s)");
+    }
+
+    private List<VisibleRow> BuildVisibleRows(AnimationClip clip)
+    {
+        var rows = new List<VisibleRow>(clip.Tracks.Count * 2);
+        foreach (var track in clip.Tracks)
+        {
+            rows.Add(new VisibleRow(track, -1));
+            if (_expandedTracks.Contains(track.BonePath))
+            {
+                if (track.HasPosition) rows.Add(new VisibleRow(track, 0));
+                if (track.HasRotation) rows.Add(new VisibleRow(track, 1));
+                if (track.HasScale) rows.Add(new VisibleRow(track, 2));
+            }
+        }
+        return rows;
     }
 
     private void DrawDopeSheetBody(EditorState state)
@@ -121,11 +175,13 @@ public sealed class DopeSheetPanel
         if (state.ViewEndTime <= state.ViewStartTime + 0.01f)
             state.FrameTimelineToActiveClip();
 
+        var rows = BuildVisibleRows(clip);
+
         Vector2 avail = ImGui.GetContentRegionAvail();
         float totalW = MathF.Max(200f, avail.X);
         float totalH = MathF.Max(100f, avail.Y);
 
-        const float leftColW = 200f;
+        const float leftColW = 215f;
         const float rulerH = 24f;
         const float rowH = 22f;
         float canvasW = MathF.Max(120f, totalW - leftColW);
@@ -134,20 +190,19 @@ public sealed class DopeSheetPanel
         Vector2 canvasOrigin = new(origin.X + leftColW, origin.Y);
         Vector2 canvasSize = new(canvasW, totalH);
 
-        // Handle Delete key shortcut when focused
-        if (ImGui.IsWindowFocused(ImGuiFocusedFlags.ChildWindows | ImGuiFocusedFlags.RootWindow)
-            && !ImGui.GetIO().WantTextInput
-            && ImGui.IsKeyPressed(ImGuiKey.Delete)
-            && _selectedKeys.Count > 0)
+        // Keyboard shortcuts when timeline window is focused
+        var io = ImGui.GetIO();
+        if (ImGui.IsWindowFocused(ImGuiFocusedFlags.ChildWindows | ImGuiFocusedFlags.RootWindow) && !io.WantTextInput)
         {
-            DeleteSelectedKeys(state);
+            if (ImGui.IsKeyPressed(ImGuiKey.Delete) && _selectedKeys.Count > 0) DeleteSelectedKeys(state);
+            if (io.KeyCtrl && ImGui.IsKeyPressed(ImGuiKey.C) && _selectedKeys.Count > 0) CopySelectedKeys(state);
+            if (io.KeyCtrl && ImGui.IsKeyPressed(ImGuiKey.V) && !_clipboard.IsEmpty) PasteKeysAtPlayhead(state);
+            if (io.KeyCtrl && ImGui.IsKeyPressed(ImGuiKey.D) && _selectedKeys.Count > 0) DuplicateSelectedKeys(state);
         }
 
-        // Invisible canvas interaction area
         ImGui.SetCursorScreenPos(canvasOrigin);
         ImGui.InvisibleButton("##DopeCanvas", canvasSize);
         bool canvasHovered = ImGui.IsItemHovered();
-        var io = ImGui.GetIO();
         var mouse = io.MousePos;
 
         float viewStart = state.ViewStartTime;
@@ -157,17 +212,14 @@ public sealed class DopeSheetPanel
         float TimeToX(float t) => canvasOrigin.X + ((t - viewStart) / viewSpan) * canvasW;
         float XToTime(float x) => viewStart + ((x - canvasOrigin.X) / canvasW) * viewSpan;
 
-        // Visible rows: Row 0 = Summary, Rows 1..N = Animated bone tracks
-        int visibleTracks = clip.Tracks.Count;
-        float contentHeight = (visibleTracks + 1) * rowH;
+        float contentHeight = (rows.Count + 1) * rowH;
         float maxScrollY = MathF.Max(0f, contentHeight - (totalH - rulerH));
+        _scrollY = Math.Clamp(_scrollY, 0f, maxScrollY);
 
-        // Zoom & vertical scroll inside canvas
         if (canvasHovered && MathF.Abs(io.MouseWheel) > 1e-4f)
         {
             if (io.KeyCtrl)
             {
-                // Horizontal time zoom anchored at mouse cursor
                 float mouseT = XToTime(mouse.X);
                 float zoomFactor = MathF.Pow(0.85f, io.MouseWheel);
                 float newSpan = Math.Clamp(viewSpan * zoomFactor, 0.08f, 120f);
@@ -181,7 +233,6 @@ public sealed class DopeSheetPanel
             }
         }
 
-        // Middle-drag horizontal pan
         if (canvasHovered && ImGui.IsMouseClicked(ImGuiMouseButton.Middle))
         {
             _panning = true;
@@ -200,7 +251,6 @@ public sealed class DopeSheetPanel
             else _panning = false;
         }
 
-        // Left-click: ruler scrub, diamond hit-test, or marquee selection
         if (canvasHovered && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
         {
             if (mouse.Y <= canvasOrigin.Y + rulerH)
@@ -210,7 +260,7 @@ public sealed class DopeSheetPanel
             }
             else
             {
-                var hit = HitTestDiamond(clip, canvasOrigin, rulerH, rowH, mouse, TimeToX);
+                var hit = HitTestDiamond(rows, canvasOrigin, rulerH, rowH, mouse, TimeToX);
                 if (hit.HasValue)
                 {
                     if (io.KeyCtrl)
@@ -223,7 +273,6 @@ public sealed class DopeSheetPanel
                         _selectedKeys.Add(hit.Value);
                     }
 
-                    // Begin keyframe retime drag
                     _draggingKeys = true;
                     _dragStartMouse = mouse;
                     _dragStartTime = XToTime(mouse.X);
@@ -255,26 +304,21 @@ public sealed class DopeSheetPanel
         {
             if (ImGui.IsMouseDown(ImGuiMouseButton.Left))
             {
-                float curT = XToTime(mouse.X);
-                float deltaT = curT - _dragStartTime;
+                float deltaT = XToTime(mouse.X) - _dragStartTime;
                 float snapFps = state.SnapToFrame ? (clip.SampleRate > 1f ? clip.SampleRate : 30f) : 0f;
 
-                // Apply delta cleanly from drag start snapshot so repeated drag frames never drift
                 clip.RestoreFrom(_dragOriginSnapshot);
-                var grouped = _selectedKeys.GroupBy(k => k.BonePath);
-                foreach (var g in grouped)
+                foreach (var g in _selectedKeys.GroupBy(k => k.BonePath))
                 {
                     var track = clip.FindTrack(g.Key);
                     if (track == null) continue;
-                    var origTimes = g.Select(k => k.Time).ToList();
-                    ClipEditorOps.RetimeTrackKeys(track, origTimes, deltaT, snapFps);
+                    ClipEditorOps.RetimeTrackKeys(track, g.Select(k => k.Time).ToList(), deltaT, snapFps);
                 }
                 clip.RecalculateDuration();
                 state.EvaluateCurrentPose();
             }
             else
             {
-                // Update selected key timestamps to match final positions
                 float finalDelta = XToTime(mouse.X) - _dragStartTime;
                 float snapFps = state.SnapToFrame ? (clip.SampleRate > 1f ? clip.SampleRate : 30f) : 0f;
                 var updated = new HashSet<DopeKeyId>();
@@ -298,36 +342,37 @@ public sealed class DopeSheetPanel
             _marqueeEnd = mouse;
             if (!ImGui.IsMouseDown(ImGuiMouseButton.Left))
             {
-                SelectKeysInMarquee(clip, canvasOrigin, rulerH, rowH, _dragStartMouse, _marqueeEnd, TimeToX);
+                SelectKeysInMarquee(rows, canvasOrigin, rulerH, rowH, _dragStartMouse, _marqueeEnd, TimeToX);
                 _marqueeActive = false;
             }
         }
 
-        // Draw Left Track List + Right GPU Canvas
+        // Draw Left Column + Right GPU Canvas
         var draw = ImGui.GetWindowDrawList();
         uint bgDark = ImGui.ColorConvertFloat4ToU32(new Vector4(0.08f, 0.09f, 0.11f, 1f));
         uint rowAlt = ImGui.ColorConvertFloat4ToU32(new Vector4(0.105f, 0.116f, 0.14f, 1f));
+        uint subRowBg = ImGui.ColorConvertFloat4ToU32(new Vector4(0.07f, 0.08f, 0.10f, 1f));
         uint rowSelBg = ImGui.ColorConvertFloat4ToU32(new Vector4(0.17f, 0.28f, 0.44f, 0.65f));
         uint rulerBg = ImGui.ColorConvertFloat4ToU32(new Vector4(0.13f, 0.145f, 0.175f, 1f));
         uint borderCol = ImGui.ColorConvertFloat4ToU32(new Vector4(0.24f, 0.27f, 0.33f, 1f));
         uint gridCol = ImGui.ColorConvertFloat4ToU32(new Vector4(0.22f, 0.25f, 0.30f, 0.45f));
         uint textCol = ImGui.ColorConvertFloat4ToU32(new Vector4(0.84f, 0.87f, 0.92f, 1f));
         uint dimText = ImGui.ColorConvertFloat4ToU32(new Vector4(0.58f, 0.62f, 0.70f, 1f));
-        uint keyCol = ImGui.ColorConvertFloat4ToU32(new Vector4(0.36f, 0.75f, 1.0f, 0.92f));
+        uint keyBoneCol = ImGui.ColorConvertFloat4ToU32(new Vector4(0.36f, 0.75f, 1.0f, 0.92f));
+        uint keyPosCol = ImGui.ColorConvertFloat4ToU32(new Vector4(0.38f, 0.88f, 0.48f, 0.92f));
+        uint keyRotCol = ImGui.ColorConvertFloat4ToU32(new Vector4(0.38f, 0.72f, 1.0f, 0.92f));
+        uint keyScaleCol = ImGui.ColorConvertFloat4ToU32(new Vector4(0.82f, 0.50f, 0.98f, 0.92f));
         uint keySelCol = ImGui.ColorConvertFloat4ToU32(new Vector4(1.0f, 0.78f, 0.20f, 1.0f));
         uint summaryCol = ImGui.ColorConvertFloat4ToU32(new Vector4(0.55f, 0.85f, 0.65f, 0.9f));
         uint playheadCol = ImGui.ColorConvertFloat4ToU32(new Vector4(1.0f, 0.36f, 0.30f, 1f));
 
-        // Background boxes
         draw.AddRectFilled(origin, origin + new Vector2(totalW, totalH), bgDark);
         draw.AddRectFilled(origin, origin + new Vector2(totalW, rulerH), rulerBg);
         draw.AddLine(new Vector2(canvasOrigin.X, origin.Y), new Vector2(canvasOrigin.X, origin.Y + totalH), borderCol);
         draw.AddText(origin + new Vector2(8f, 4f), textCol, $"Tracks ({clip.Tracks.Count})");
 
-        // Clip region for scrollable tracks
         draw.PushClipRect(new Vector2(origin.X, origin.Y + rulerH), origin + new Vector2(totalW, totalH), true);
 
-        // Draw time gridlines inside canvas
         float fpsVal = clip.SampleRate > 1f ? clip.SampleRate : 30f;
         float stepSeconds = ChooseGridStepSeconds(viewSpan, canvasW);
         float firstGridT = MathF.Floor(viewStart / stepSeconds) * stepSeconds;
@@ -347,41 +392,66 @@ public sealed class DopeSheetPanel
         if (xEnd < canvasOrigin.X + canvasW)
             draw.AddRectFilled(new Vector2(MathF.Max(xEnd, canvasOrigin.X), origin.Y + rulerH), new Vector2(canvasOrigin.X + canvasW, origin.Y + totalH), outRangeCol);
 
-        // Row 0: Clip Summary row
+        // Row 0: Summary
         float sumY = origin.Y + rulerH - _scrollY;
         draw.AddRectFilled(new Vector2(origin.X, sumY), new Vector2(origin.X + totalW, sumY + rowH), rowAlt);
         draw.AddText(new Vector2(origin.X + 8f, sumY + 3f), summaryCol, "Summary (All Bones)");
 
-        // Draw per-track rows
-        for (int i = 0; i < clip.Tracks.Count; i++)
+        // Per-row rendering (bone tracks + expanded Pos/Rot/Scale sub-rows)
+        for (int i = 0; i < rows.Count; i++)
         {
             float ry = origin.Y + rulerH + (i + 1) * rowH - _scrollY;
             if (ry + rowH < origin.Y + rulerH || ry > origin.Y + totalH) continue;
 
-            var track = clip.Tracks[i];
+            var row = rows[i];
+            var track = row.Track;
             int boneIdx = rig?.ResolveBoneIndex(track.BonePath) ?? -1;
-            bool isSelectedBone = boneIdx >= 0 && boneIdx == state.SelectedBoneIndex;
+            bool isSelectedBone = row.PropGroup == -1 && boneIdx >= 0 && boneIdx == state.SelectedBoneIndex;
 
             if (isSelectedBone)
                 draw.AddRectFilled(new Vector2(origin.X, ry), new Vector2(origin.X + totalW, ry + rowH), rowSelBg);
+            else if (row.PropGroup >= 0)
+                draw.AddRectFilled(new Vector2(origin.X, ry), new Vector2(origin.X + totalW, ry + rowH), subRowBg);
             else if (i % 2 == 1)
                 draw.AddRectFilled(new Vector2(origin.X, ry), new Vector2(origin.X + totalW, ry + rowH), rowAlt);
 
-            // Click track name on left column to select that bone
+            // Handle left-column click (expand arrow or bone select)
             if (ImGui.IsMouseClicked(ImGuiMouseButton.Left)
                 && mouse.X >= origin.X && mouse.X < canvasOrigin.X
                 && mouse.Y >= MathF.Max(ry, origin.Y + rulerH) && mouse.Y < MathF.Min(ry + rowH, origin.Y + totalH))
             {
-                if (boneIdx >= 0) state.SelectedBoneIndex = boneIdx;
+                if (row.PropGroup == -1 && mouse.X <= origin.X + 24f)
+                {
+                    if (!_expandedTracks.Remove(track.BonePath))
+                        _expandedTracks.Add(track.BonePath);
+                }
+                else if (boneIdx >= 0)
+                {
+                    state.SelectedBoneIndex = boneIdx;
+                }
             }
 
-            string shortName = track.BonePath.Contains('/') ? track.BonePath[(track.BonePath.LastIndexOf('/') + 1)..] : track.BonePath;
-            draw.AddText(new Vector2(origin.X + 10f, ry + 3f), isSelectedBone ? keySelCol : textCol, shortName);
+            if (row.PropGroup == -1)
+            {
+                bool expanded = _expandedTracks.Contains(track.BonePath);
+                draw.AddText(new Vector2(origin.X + 6f, ry + 3f), dimText, expanded ? "v" : ">");
+                string shortName = track.BonePath.Contains('/') ? track.BonePath[(track.BonePath.LastIndexOf('/') + 1)..] : track.BonePath;
+                draw.AddText(new Vector2(origin.X + 22f, ry + 3f), isSelectedBone ? keySelCol : textCol, shortName);
+            }
+            else
+            {
+                string propLabel = row.PropGroup switch { 0 => "Position", 1 => "Rotation", _ => "Scale" };
+                uint propTextCol = row.PropGroup switch { 0 => keyPosCol, 1 => keyRotCol, _ => keyScaleCol };
+                draw.AddText(new Vector2(origin.X + 34f, ry + 3f), propTextCol, propLabel);
+            }
 
-            // Draw keyframe diamonds for this track
-            var times = ClipEditorOps.GetTrackDistinctTimes(track);
+            var times = row.PropGroup == -1
+                ? ClipEditorOps.GetTrackDistinctTimes(track)
+                : ClipEditorOps.GetPropertyDistinctTimes(track, row.PropGroup);
+
             float cy = ry + rowH * 0.5f;
-            const float r = 4.2f;
+            float r = row.PropGroup == -1 ? 4.2f : 3.4f;
+            uint baseCol = row.PropGroup switch { 0 => keyPosCol, 1 => keyRotCol, 2 => keyScaleCol, _ => keyBoneCol };
 
             foreach (float t in times)
             {
@@ -389,7 +459,7 @@ public sealed class DopeSheetPanel
                 if (kx < canvasOrigin.X - r || kx > canvasOrigin.X + canvasW + r) continue;
 
                 bool sel = _selectedKeys.Contains(new DopeKeyId(track.BonePath, t));
-                uint col = sel ? keySelCol : keyCol;
+                uint col = sel ? keySelCol : baseCol;
                 draw.AddQuadFilled(
                     new Vector2(kx, cy - r),
                     new Vector2(kx + r, cy),
@@ -397,8 +467,7 @@ public sealed class DopeSheetPanel
                     new Vector2(kx - r, cy),
                     col);
 
-                // Also mark on summary row
-                if (sumY + rowH >= origin.Y + rulerH)
+                if (row.PropGroup == -1 && sumY + rowH >= origin.Y + rulerH)
                 {
                     float scy = sumY + rowH * 0.5f;
                     draw.AddRectFilled(new Vector2(kx - 1.5f, scy - 4f), new Vector2(kx + 1.5f, scy + 4f), summaryCol);
@@ -406,7 +475,6 @@ public sealed class DopeSheetPanel
             }
         }
 
-        // Marquee rectangle overlay
         if (_marqueeActive)
         {
             var rMin = Vector2.Min(_dragStartMouse, _marqueeEnd);
@@ -417,7 +485,7 @@ public sealed class DopeSheetPanel
 
         draw.PopClipRect();
 
-        // Draw Ruler ticks & labels on top
+        // Ruler ticks
         draw.PushClipRect(canvasOrigin, canvasOrigin + new Vector2(canvasW, rulerH), true);
         for (float t = firstGridT; t <= viewEnd; t += stepSeconds)
         {
@@ -429,7 +497,7 @@ public sealed class DopeSheetPanel
         }
         draw.PopClipRect();
 
-        // Playhead needle across ruler and tracks
+        // Playhead
         float px = TimeToX(state.CurrentTime);
         if (px >= canvasOrigin.X && px <= canvasOrigin.X + canvasW)
         {
@@ -444,27 +512,29 @@ public sealed class DopeSheetPanel
         draw.AddRect(origin, origin + new Vector2(totalW, totalH), borderCol);
     }
 
-    private DopeKeyId? HitTestDiamond(AnimationClip clip, Vector2 canvasOrigin, float rulerH, float rowH, Vector2 mouse, Func<float, float> timeToX)
+    private DopeKeyId? HitTestDiamond(List<VisibleRow> rows, Vector2 canvasOrigin, float rulerH, float rowH, Vector2 mouse, Func<float, float> timeToX)
     {
-        for (int i = 0; i < clip.Tracks.Count; i++)
+        for (int i = 0; i < rows.Count; i++)
         {
             float cy = canvasOrigin.Y + rulerH + (i + 1) * rowH - _scrollY + rowH * 0.5f;
             if (MathF.Abs(mouse.Y - cy) > rowH * 0.5f) continue;
 
-            var track = clip.Tracks[i];
-            var times = ClipEditorOps.GetTrackDistinctTimes(track);
+            var row = rows[i];
+            var times = row.PropGroup == -1
+                ? ClipEditorOps.GetTrackDistinctTimes(row.Track)
+                : ClipEditorOps.GetPropertyDistinctTimes(row.Track, row.PropGroup);
             foreach (float t in times)
             {
                 float kx = timeToX(t);
                 if (MathF.Abs(mouse.X - kx) <= 7f)
-                    return new DopeKeyId(track.BonePath, t);
+                    return new DopeKeyId(row.Track.BonePath, t);
             }
         }
         return null;
     }
 
     private void SelectKeysInMarquee(
-        AnimationClip clip,
+        List<VisibleRow> rows,
         Vector2 canvasOrigin,
         float rulerH,
         float rowH,
@@ -476,19 +546,106 @@ public sealed class DopeSheetPanel
         var max = Vector2.Max(p0, p1);
         if (Vector2.Distance(min, max) < 4f) return;
 
-        for (int i = 0; i < clip.Tracks.Count; i++)
+        for (int i = 0; i < rows.Count; i++)
         {
             float cy = canvasOrigin.Y + rulerH + (i + 1) * rowH - _scrollY + rowH * 0.5f;
             if (cy < min.Y || cy > max.Y) continue;
 
-            var track = clip.Tracks[i];
-            foreach (float t in ClipEditorOps.GetTrackDistinctTimes(track))
+            var row = rows[i];
+            var times = row.PropGroup == -1
+                ? ClipEditorOps.GetTrackDistinctTimes(row.Track)
+                : ClipEditorOps.GetPropertyDistinctTimes(row.Track, row.PropGroup);
+            foreach (float t in times)
             {
                 float kx = timeToX(t);
                 if (kx >= min.X && kx <= max.X)
-                    _selectedKeys.Add(new DopeKeyId(track.BonePath, t));
+                    _selectedKeys.Add(new DopeKeyId(row.Track.BonePath, t));
             }
         }
+    }
+
+    private void CopySelectedKeys(EditorState state)
+    {
+        if (state.ActiveClip == null || _selectedKeys.Count == 0) return;
+        _clipboard = ClipEditorOps.CopyKeys(state.ActiveClip, _selectedKeys.Select(k => (k.BonePath, k.Time)));
+        state.StatusMessage = $"Copied {_selectedKeys.Count} selected keyframe(s).";
+    }
+
+    private void PasteKeysAtPlayhead(EditorState state)
+    {
+        var clip = state.ActiveClip;
+        if (clip == null || _clipboard.IsEmpty) return;
+
+        float targetT = state.SnapTimeIfEnabled(state.CurrentTime);
+        float snapFps = state.SnapToFrame ? (clip.SampleRate > 1f ? clip.SampleRate : 30f) : 0f;
+        List<(string BonePath, float Time)> pasted = new();
+
+        state.History.RecordClipEdit(clip, $"Paste Keys @ {targetT:F2}s", () =>
+        {
+            pasted = ClipEditorOps.PasteKeys(clip, _clipboard, targetT, snapFps);
+        });
+
+        _selectedKeys.Clear();
+        foreach (var (bp, t) in pasted) _selectedKeys.Add(new DopeKeyId(bp, t));
+        state.EvaluateCurrentPose();
+        state.StatusMessage = $"Pasted keys at {targetT:F2}s.";
+    }
+
+    private void DuplicateSelectedKeys(EditorState state)
+    {
+        var clip = state.ActiveClip;
+        if (clip == null || _selectedKeys.Count == 0) return;
+
+        var tempClip = ClipEditorOps.CopyKeys(clip, _selectedKeys.Select(k => (k.BonePath, k.Time)));
+        float fps = clip.SampleRate > 1f ? clip.SampleRate : 30f;
+        float maxSelected = _selectedKeys.Max(k => k.Time);
+        float targetT = maxSelected + (1f / fps);
+        float snapFps = state.SnapToFrame ? fps : 0f;
+        List<(string BonePath, float Time)> pasted = new();
+
+        state.History.RecordClipEdit(clip, "Duplicate Selected Keys", () =>
+        {
+            pasted = ClipEditorOps.PasteKeys(clip, tempClip, targetT, snapFps);
+        });
+
+        _selectedKeys.Clear();
+        foreach (var (bp, t) in pasted) _selectedKeys.Add(new DopeKeyId(bp, t));
+        state.EvaluateCurrentPose();
+        state.StatusMessage = "Duplicated selected keyframes.";
+    }
+
+    private void ScaleSelectedKeys(EditorState state, float factor)
+    {
+        var clip = state.ActiveClip;
+        if (clip == null || _selectedKeys.Count < 2) return;
+
+        float pivot = _selectedKeys.Min(k => k.Time);
+        float snapFps = state.SnapToFrame ? (clip.SampleRate > 1f ? clip.SampleRate : 30f) : 0f;
+        var grouped = _selectedKeys.GroupBy(k => k.BonePath).ToList();
+
+        state.History.RecordClipEdit(clip, $"Scale Keys {factor:F2}x", () =>
+        {
+            foreach (var g in grouped)
+            {
+                var track = clip.FindTrack(g.Key);
+                if (track == null) continue;
+                ClipEditorOps.ScaleTrackKeys(track, g.Select(x => x.Time).ToList(), pivot, factor, snapFps);
+            }
+            clip.RecalculateDuration();
+        });
+
+        var updated = new HashSet<DopeKeyId>();
+        foreach (var k in _selectedKeys)
+        {
+            float nt = MathF.Max(0f, pivot + (k.Time - pivot) * factor);
+            if (snapFps > 0f) nt = MathF.Round(nt * snapFps) / snapFps;
+            updated.Add(new DopeKeyId(k.BonePath, nt));
+        }
+        _selectedKeys.Clear();
+        foreach (var k in updated) _selectedKeys.Add(k);
+
+        state.EvaluateCurrentPose();
+        state.StatusMessage = $"Scaled selected key range by {factor:F2}x.";
     }
 
     private void DeleteSelectedKeys(EditorState state)
