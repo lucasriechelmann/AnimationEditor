@@ -1,4 +1,5 @@
 using System.Numerics;
+using AnimationEditor.Core.Editing;
 using AnimationEditor.Core.Evaluation;
 using AnimationEditor.Core.Model;
 using Silk.NET.OpenGL;
@@ -9,9 +10,14 @@ public sealed class ViewportRenderOptions
 {
     public bool ShowGrid { get; set; } = true;
     public bool ShowMesh { get; set; } = true;
+    public bool ShowMannequinProxy { get; set; } = true;
     public bool ShowSkeleton { get; set; } = true;
     public bool SkeletonXRay { get; set; } = true;
     public bool Wireframe { get; set; } = false;
+
+    public bool ShowMotionTrail { get; set; } = false;
+    public bool ShowRootMotionPath { get; set; } = false;
+    public bool ShowHitboxes { get; set; } = true;
 
     public bool OnionSkinEnabled { get; set; } = false;
     public int OnionSkinPrevCount { get; set; } = 2;
@@ -28,6 +34,7 @@ public sealed class ViewportRenderer : IDisposable
     private readonly GridRenderer _grid;
     private readonly SkinnedMeshRenderer _meshRenderer;
     private readonly SkeletonRenderer _skeletonRenderer;
+    private readonly SceneExtrasRenderer _extrasRenderer;
 
     private uint _fbo;
     private uint _colorTex;
@@ -45,6 +52,7 @@ public sealed class ViewportRenderer : IDisposable
         _grid = new GridRenderer(gl);
         _meshRenderer = new SkinnedMeshRenderer(gl);
         _skeletonRenderer = new SkeletonRenderer(gl);
+        _extrasRenderer = new SceneExtrasRenderer(gl);
         Resize(1280, 720);
     }
 
@@ -99,7 +107,9 @@ public sealed class ViewportRenderer : IDisposable
         float currentTime,
         PoseEvaluationOptions evalOptions,
         int selectedBoneIndex,
-        ViewportRenderOptions options)
+        ViewportRenderOptions options,
+        IReadOnlyList<PropAttachment>? props = null,
+        IReadOnlyList<FootSlideFrame>? footSlideFrames = null)
     {
         _gl.BindFramebuffer(FramebufferTarget.Framebuffer, _fbo);
         _gl.Viewport(0, 0, (uint)Width, (uint)Height);
@@ -120,7 +130,6 @@ public sealed class ViewportRenderer : IDisposable
             float fps = clip.SampleRate > 1f ? clip.SampleRate : 30f;
             float dt = options.OnionSkinFrameStep / fps;
 
-            // Previous frame ghosts (cool cyan)
             for (int i = options.OnionSkinPrevCount; i >= 1; i--)
             {
                 float t = WrapOrClamp(currentTime - i * dt, clip.Duration, clip.Loop);
@@ -129,7 +138,6 @@ public sealed class ViewportRenderer : IDisposable
                 RenderGhost(rig, clip, t, evalOptions, view, proj, camPos, tint, options);
             }
 
-            // Next frame ghosts (warm amber/magenta)
             for (int i = options.OnionSkinNextCount; i >= 1; i--)
             {
                 float t = WrapOrClamp(currentTime + i * dt, clip.Duration, clip.Loop);
@@ -139,22 +147,54 @@ public sealed class ViewportRenderer : IDisposable
             }
         }
 
-        // 2. Main character skinned mesh
+        // 2. Main character skinned mesh OR stylized mannequin proxy for skeleton-only rigs
+        bool hasSolidBody = false;
         if (rig != null && currentPose != null && options.ShowMesh && _meshRenderer.HasMeshes)
         {
             _meshRenderer.Render(currentPose, view, proj, camPos, options.Wireframe);
+            hasSolidBody = true;
+        }
+        else if (rig != null && currentPose != null && options.ShowMannequinProxy)
+        {
+            _extrasRenderer.RenderMannequinProxy(rig, currentPose, view, proj, camPos);
+            hasSolidBody = true;
         }
 
-        // 3. Infinite anti-aliased ground grid
+        // 3. Attached proxy weapons / props
+        if (rig != null && currentPose != null && props != null && props.Count > 0)
+        {
+            _extrasRenderer.RenderProps(rig, currentPose, props, view, proj, camPos);
+        }
+
+        // 4. Infinite anti-aliased ground grid
         if (options.ShowGrid)
         {
             _grid.Render(view, proj, camPos);
         }
 
-        // 4. Skeleton overlay (always visible if no mesh exists, or when ShowSkeleton is toggled)
-        if (rig != null && currentPose != null && (options.ShowSkeleton || !_meshRenderer.HasMeshes))
+        // 5. 3D Motion Trails, Root Motion Floor Path, Foot-Slide Warning Rings
+        _extrasRenderer.RenderDebugLines(
+            rig,
+            clip,
+            evalOptions,
+            currentTime,
+            selectedBoneIndex,
+            options.ShowMotionTrail,
+            options.ShowRootMotionPath,
+            footSlideFrames,
+            view,
+            proj);
+
+        // 6. Active 3D Hitbox / Hurtbox Volumes
+        if (rig != null && currentPose != null && clip != null && options.ShowHitboxes && clip.Hitboxes.Count > 0)
         {
-            bool useXRay = options.SkeletonXRay && options.ShowMesh && _meshRenderer.HasMeshes;
+            _extrasRenderer.RenderHitboxes(rig, currentPose, clip.Hitboxes, currentTime, view, proj, camPos);
+        }
+
+        // 7. Skeleton overlay
+        if (rig != null && currentPose != null && (options.ShowSkeleton || !hasSolidBody))
+        {
+            bool useXRay = options.SkeletonXRay && hasSolidBody;
             _skeletonRenderer.Render(rig, currentPose, view, proj, camPos, selectedBoneIndex, useXRay);
         }
 
@@ -234,5 +274,6 @@ public sealed class ViewportRenderer : IDisposable
         _grid.Dispose();
         _meshRenderer.Dispose();
         _skeletonRenderer.Dispose();
+        _extrasRenderer.Dispose();
     }
 }

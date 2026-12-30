@@ -41,7 +41,9 @@ public sealed class ViewportPanel
                 state.CurrentTime,
                 state.EvaluationOptions,
                 state.SelectedBoneIndex,
-                state.RenderOptions);
+                state.RenderOptions,
+                state.AttachedProps,
+                state.LastFootSlideAnalysis);
 
             Vector2 imagePos = ImGui.GetCursorScreenPos();
             var texId = new ImTextureRef(null, new ImTextureID((nint)renderer.ColorTextureId));
@@ -395,7 +397,7 @@ public sealed class ViewportPanel
         ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0.08f, 0.09f, 0.11f, 0.82f));
 
         // Top-left Gizmo Tool & Display HUD
-        if (ImGui.BeginChild("##ViewportHudLeft", new Vector2(690f, 34f), ImGuiChildFlags.Borders, ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse))
+        if (ImGui.BeginChild("##ViewportHudLeft", new Vector2(855f, 34f), ImGuiChildFlags.Borders, ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse))
         {
             ImGui.SetCursorPosY(5f);
             DrawToolPill(state, "Q", GizmoToolMode.Select); ImGui.SameLine();
@@ -414,8 +416,16 @@ public sealed class ViewportPanel
             if (ImGui.Checkbox("Grid", ref grid)) opts.ShowGrid = grid;
             ImGui.SameLine();
 
+            bool body = opts.ShowMannequinProxy;
+            if (ImGui.Checkbox("Body", ref body)) opts.ShowMannequinProxy = body;
+            ImGui.SameLine();
+
             bool skel = opts.ShowSkeleton;
             if (ImGui.Checkbox("Bones", ref skel)) opts.ShowSkeleton = skel;
+            ImGui.SameLine();
+
+            bool trail = opts.ShowMotionTrail;
+            if (ImGui.Checkbox("Trail", ref trail)) opts.ShowMotionTrail = trail;
             ImGui.SameLine();
 
             bool ghost = opts.OnionSkinEnabled;
@@ -433,7 +443,7 @@ public sealed class ViewportPanel
 
         // Top-right camera preset bar
         float rightWidth = 258f;
-        if (width > 980)
+        if (width > 1150)
         {
             ImGui.SetCursorScreenPos(imagePos + new Vector2(width - rightWidth - 10f, 10f));
             if (ImGui.BeginChild("##ViewportHudRight", new Vector2(rightWidth, 34f), ImGuiChildFlags.Borders, ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse))

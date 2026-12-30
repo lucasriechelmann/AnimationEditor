@@ -49,6 +49,27 @@ public static class AnimProjectCodec
         public bool Loop { get; set; } = true;
         public List<TrackDto> Tracks { get; set; } = new();
         public List<EventDto> Events { get; set; } = new();
+        public List<FloatCurveDto>? FloatCurves { get; set; }
+        public List<HitboxDto>? Hitboxes { get; set; }
+    }
+
+    public sealed class FloatCurveDto
+    {
+        public string Name { get; set; } = string.Empty;
+        public string Path { get; set; } = string.Empty;
+        public List<KeyDto>? Keys { get; set; }
+    }
+
+    public sealed class HitboxDto
+    {
+        public string Name { get; set; } = string.Empty;
+        public string BonePath { get; set; } = string.Empty;
+        public int Shape { get; set; }
+        public float[] Offset { get; set; } = [0, 0, 0];
+        public float[] Size { get; set; } = [0.2f, 0.5f, 0.2f];
+        public float StartTime { get; set; }
+        public float EndTime { get; set; }
+        public bool IsHurtbox { get; set; }
     }
 
     public sealed class TrackDto
@@ -152,6 +173,31 @@ public static class AnimProjectCodec
                 });
             }
 
+            if (clip.FloatCurves.Count > 0)
+            {
+                cd.FloatCurves = clip.FloatCurves.Select(fc => new FloatCurveDto
+                {
+                    Name = fc.Name,
+                    Path = fc.Path,
+                    Keys = ToKeys(fc.Curve)
+                }).ToList();
+            }
+
+            if (clip.Hitboxes.Count > 0)
+            {
+                cd.Hitboxes = clip.Hitboxes.Select(hb => new HitboxDto
+                {
+                    Name = hb.Name,
+                    BonePath = hb.BonePath,
+                    Shape = (int)hb.Shape,
+                    Offset = [hb.LocalOffset.X, hb.LocalOffset.Y, hb.LocalOffset.Z],
+                    Size = [hb.Size.X, hb.Size.Y, hb.Size.Z],
+                    StartTime = hb.StartTime,
+                    EndTime = hb.EndTime,
+                    IsHurtbox = hb.IsHurtbox
+                }).ToList();
+            }
+
             dto.Clips.Add(cd);
         }
 
@@ -241,6 +287,34 @@ public static class AnimProjectCodec
                     FloatParameter = ev.FloatParam,
                     IntParameter = ev.IntParam
                 });
+            }
+
+            if (cd.FloatCurves != null)
+            {
+                foreach (var fcd in cd.FloatCurves)
+                {
+                    var fc = new CustomFloatCurve { Name = fcd.Name, Path = fcd.Path };
+                    LoadKeys(fc.Curve, fcd.Keys);
+                    clip.FloatCurves.Add(fc);
+                }
+            }
+
+            if (cd.Hitboxes != null)
+            {
+                foreach (var hbd in cd.Hitboxes)
+                {
+                    clip.Hitboxes.Add(new HitboxVolume
+                    {
+                        Name = hbd.Name,
+                        BonePath = hbd.BonePath,
+                        Shape = (HitboxShape)hbd.Shape,
+                        LocalOffset = hbd.Offset.Length >= 3 ? new Vector3(hbd.Offset[0], hbd.Offset[1], hbd.Offset[2]) : Vector3.Zero,
+                        Size = hbd.Size.Length >= 3 ? new Vector3(hbd.Size[0], hbd.Size[1], hbd.Size[2]) : new Vector3(0.2f, 0.5f, 0.2f),
+                        StartTime = hbd.StartTime,
+                        EndTime = hbd.EndTime,
+                        IsHurtbox = hbd.IsHurtbox
+                    });
+                }
             }
 
             clips.Add(clip);

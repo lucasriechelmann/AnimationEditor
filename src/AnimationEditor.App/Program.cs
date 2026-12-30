@@ -28,6 +28,8 @@ var viewportPanel = new ViewportPanel();
 var hierarchyPanel = new HierarchyAndClipsPanel();
 var inspectorPanel = new InspectorPanel();
 var poseAndIkPanel = new PoseAndIkPanel();
+var toolsAndFxPanel = new ToolsAndFxPanel();
+var transitionsAndRetargetPanel = new TransitionsAndRetargetPanel();
 var dopeSheetPanel = new DopeSheetPanel();
 var curveEditorPanel = new CurveEditorPanel();
 var eventsPanel = new EventsPanel();
@@ -312,6 +314,8 @@ window.Render += delta =>
     hierarchyPanel.Draw(state, AppendClipDialog);
     inspectorPanel.Draw(state);
     poseAndIkPanel.Draw(state);
+    toolsAndFxPanel.Draw(state);
+    transitionsAndRetargetPanel.Draw(state);
 
     if (ImGui.Begin("Timeline & Curves"))
     {
@@ -383,6 +387,8 @@ static unsafe void BuildDefaultDockLayout(uint dockspaceId)
     ImGuiP.DockBuilderDockWindow("3D Viewport", mainId);
     ImGuiP.DockBuilderDockWindow("Inspector", rightId);
     ImGuiP.DockBuilderDockWindow("Pose & IK", rightId);
+    ImGuiP.DockBuilderDockWindow("Tools & FX", rightId);
+    ImGuiP.DockBuilderDockWindow("Transitions & Retarget", rightId);
     ImGuiP.DockBuilderDockWindow("Timeline & Curves", bottomId);
     ImGuiP.DockBuilderFinish(dockspaceId);
 }

@@ -167,6 +167,82 @@ public sealed class AnimationEventMarker
     public int IntParameter { get; set; }
 }
 
+/// <summary>
+/// Custom gameplay float curve (exports directly to Unity .anim m_FloatCurves, e.g., AttackWindow, FootstepWeight).
+/// </summary>
+public sealed class CustomFloatCurve
+{
+    public string Name { get; set; } = "AttackWindow";
+    public string Path { get; set; } = string.Empty;
+    public AnimationCurve Curve { get; } = new();
+
+    public CustomFloatCurve Clone()
+    {
+        var c = new CustomFloatCurve { Name = Name, Path = Path };
+        c.Curve.AddKeysSortedUnsafe(Curve.Keys);
+        return c;
+    }
+}
+
+public enum HitboxShape
+{
+    Box,
+    Sphere,
+    Capsule
+}
+
+/// <summary>
+/// Bone-attached 3D hitbox/hurtbox volume active during [StartTime, EndTime].
+/// </summary>
+public sealed class HitboxVolume
+{
+    public string Name { get; set; } = "WeaponHitbox";
+    public string BonePath { get; set; } = string.Empty;
+    public HitboxShape Shape { get; set; } = HitboxShape.Capsule;
+    public Vector3 LocalOffset { get; set; } = new(0f, 0.35f, 0f);
+    public Vector3 Size { get; set; } = new(0.14f, 0.65f, 0.14f);
+    public float StartTime { get; set; } = 0.2f;
+    public float EndTime { get; set; } = 0.6f;
+    public bool IsHurtbox { get; set; } = false;
+
+    public bool IsActiveAt(float t) => t >= StartTime && t <= EndTime;
+
+    public HitboxVolume Clone() => new()
+    {
+        Name = Name,
+        BonePath = BonePath,
+        Shape = Shape,
+        LocalOffset = LocalOffset,
+        Size = Size,
+        StartTime = StartTime,
+        EndTime = EndTime,
+        IsHurtbox = IsHurtbox
+    };
+}
+
+public enum ProxyPropKind
+{
+    Sword,
+    TwoHandSword,
+    Shield,
+    Staff,
+    Box
+}
+
+/// <summary>
+/// Visual proxy prop attached to a bone for previewing weapon/shield arcs.
+/// </summary>
+public sealed class PropAttachment
+{
+    public string Name { get; set; } = "Proxy Sword";
+    public string BonePath { get; set; } = string.Empty;
+    public ProxyPropKind Kind { get; set; } = ProxyPropKind.TwoHandSword;
+    public Vector3 LocalOffset { get; set; } = Vector3.Zero;
+    public Vector3 LocalEulerDegrees { get; set; } = Vector3.Zero;
+    public float Scale { get; set; } = 1.0f;
+    public bool Visible { get; set; } = true;
+}
+
 public sealed class AnimationClip
 {
     public string Name { get; set; } = "New Clip";
@@ -177,6 +253,8 @@ public sealed class AnimationClip
 
     public List<BoneTrack> Tracks { get; } = new();
     public List<AnimationEventMarker> Events { get; } = new();
+    public List<CustomFloatCurve> FloatCurves { get; } = new();
+    public List<HitboxVolume> Hitboxes { get; } = new();
 
     public BoneTrack GetOrCreateTrack(string bonePath)
     {
@@ -232,6 +310,8 @@ public sealed class AnimationClip
                 IntParameter = e.IntParameter
             });
         }
+        foreach (var fc in FloatCurves) copy.FloatCurves.Add(fc.Clone());
+        foreach (var hb in Hitboxes) copy.Hitboxes.Add(hb.Clone());
         return copy;
     }
 
@@ -257,5 +337,11 @@ public sealed class AnimationClip
                 IntParameter = e.IntParameter
             });
         }
+
+        FloatCurves.Clear();
+        foreach (var fc in snapshot.FloatCurves) FloatCurves.Add(fc.Clone());
+
+        Hitboxes.Clear();
+        foreach (var hb in snapshot.Hitboxes) Hitboxes.Add(hb.Clone());
     }
 }

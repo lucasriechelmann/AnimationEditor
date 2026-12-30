@@ -15,7 +15,10 @@ public sealed class CurveEditorPanel
     private enum DragTargetKind { None, Keyframe, InHandle, OutHandle }
 
     private int _propertyGroup = 1; // 0 = Position, 1 = Rotation, 2 = Scale
+    private bool _rotationEulerDegreesView = true;
     private readonly bool[] _axisEnabled = [true, true, true, true];
+    private int _selectedEulerAxis = -1;
+    private int _selectedEulerKeyIdx = -1;
 
     private float _viewMinVal = -1.2f;
     private float _viewMaxVal = 1.2f;
@@ -75,7 +78,23 @@ public sealed class CurveEditorPanel
             _lastTrackPath = track.BonePath;
             _selectedChannel = null;
             _selectedKeyIdx = -1;
+            _selectedEulerAxis = -1;
+            _selectedEulerKeyIdx = -1;
             _autoFitPending = true;
+        }
+
+        if (_propertyGroup == 1 && _rotationEulerDegreesView)
+        {
+            var eulerPoints = ExtractUnwrappedEulerKeys(track);
+            if (_autoFitPending)
+            {
+                FitEulerValueRange(eulerPoints);
+                _autoFitPending = false;
+            }
+            DrawToolbar(state, clip, track, displayBone, GetVisibleChannels(), eulerPoints);
+            ImGui.Separator();
+            DrawEulerRotationGraph(state, clip, track, eulerPoints);
+            return;
         }
 
         var visibleChannels = GetVisibleChannels();
@@ -85,7 +104,7 @@ public sealed class CurveEditorPanel
             _autoFitPending = false;
         }
 
-        DrawToolbar(state, clip, track, displayBone, visibleChannels);
+        DrawToolbar(state, clip, track, displayBone, visibleChannels, null);
         ImGui.Separator();
         DrawGraphCanvas(state, clip, track, visibleChannels);
     }
@@ -95,7 +114,8 @@ public sealed class CurveEditorPanel
         AnimationClip clip,
         BoneTrack track,
         string displayBone,
-        List<(CurveChannelKind Channel, int AxisIdx, string Label)> visibleChannels)
+        List<(CurveChannelKind Channel, int AxisIdx, string Label)> visibleChannels,
+        List<(float Time, Vector3 EulerDeg)>? eulerPoints)
     {
         ImGui.TextColored(new Vector4(1f, 0.82f, 0.35f, 1f), displayBone);
         ImGui.SameLine();
@@ -105,10 +125,23 @@ public sealed class CurveEditorPanel
         {
             _selectedChannel = null;
             _selectedKeyIdx = -1;
+            _selectedEulerAxis = -1;
+            _selectedEulerKeyIdx = -1;
             _autoFitPending = true;
         }
 
-        string[] axisLabels = _propertyGroup == 1 ? ["X", "Y", "Z", "W"] : ["X", "Y", "Z"];
+        if (_propertyGroup == 1)
+        {
+            ImGui.SameLine();
+            if (ImGui.SmallButton(_rotationEulerDegreesView ? "Euler (deg)" : "Quat (XYZW)"))
+            {
+                _rotationEulerDegreesView = !_rotationEulerDegreesView;
+                _autoFitPending = true;
+            }
+        }
+
+        bool isEuler = _propertyGroup == 1 && _rotationEulerDegreesView;
+        string[] axisLabels = (_propertyGroup == 1 && !isEuler) ? ["X", "Y", "Z", "W"] : ["X", "Y", "Z"];
         for (int i = 0; i < axisLabels.Length; i++)
         {
             ImGui.SameLine();
@@ -125,11 +158,12 @@ public sealed class CurveEditorPanel
         if (ImGui.Button("Fit Curves (F)"))
         {
             state.FrameTimelineToActiveClip();
-            FitValueRange(track, visibleChannels);
+            if (isEuler && eulerPoints != null) FitEulerValueRange(eulerPoints);
+            else FitValueRange(track, visibleChannels);
         }
 
-        // Tangent mode preset buttons for selected keyframe
-        bool hasSelectedKey = _selectedChannel.HasValue && _selectedKeyIdx >= 0;
+        // Tangent mode preset buttons for selected keyframe (Quat / Pos / Scale mode)
+        bool hasSelectedKey = !isEuler && _selectedChannel.HasValue && _selectedKeyIdx >= 0;
         ImGui.SameLine();
         ImGui.TextDisabled("Tangent:");
         ImGui.BeginDisabled(!hasSelectedKey);
@@ -143,6 +177,246 @@ public sealed class CurveEditorPanel
             }
         }
         ImGui.EndDisabled();
+    }
+
+    private static List<(float Time, Vector3 EulerDeg)> ExtractUnwrappedEulerKeys(BoneTrack track)
+    {
+        var times = ClipEditorOps.GetPropertyDistinctTimes(track, 1);
+        var list = new List<(float, Vector3)>(times.Count);
+        Vector3 prev = Vector3.Zero;
+        for (int i = 0; i < times.Count; i++)
+        {
+            var q = track.EvaluateRotation(times[i], Quaternion.Identity);
+            var e = CoordinateSpace.QuaternionToEulerDegrees(q);
+            if (i > 0) e = CoordinateSpace.UnwrapEulerDegrees(e, prev);
+            list.Add((times[i], e));
+            prev = e;
+        }
+        return list;
+    }
+
+    private void FitEulerValueRange(List<(float Time, Vector3 EulerDeg)> pts)
+    {
+        float min = float.PositiveInfinity, max = float.NegativeInfinity;
+        foreach (var (_, e) in pts)
+        {
+            if (_axisEnabled[0]) { min = MathF.Min(min, e.X); max = MathF.Max(max, e.X); }
+            if (_axisEnabled[1]) { min = MathF.Min(min, e.Y); max = MathF.Max(max, e.Y); }
+            if (_axisEnabled[2]) { min = MathF.Min(min, e.Z); max = MathF.Max(max, e.Z); }
+        }
+        if (!float.IsFinite(min) || !float.IsFinite(max)) { _viewMinVal = -180f; _viewMaxVal = 180f; return; }
+        float pad = MathF.Max(15f, (max - min) * 0.2f);
+        _viewMinVal = min - pad;
+        _viewMaxVal = max + pad;
+    }
+
+    private void DrawEulerRotationGraph(EditorState state, AnimationClip clip, BoneTrack track, List<(float Time, Vector3 EulerDeg)> pts)
+    {
+        Vector2 avail = ImGui.GetContentRegionAvail();
+        float w = MathF.Max(200f, avail.X);
+        float h = MathF.Max(110f, avail.Y);
+        const float leftAxisW = 58f;
+        const float rulerH = 22f;
+
+        Vector2 origin = ImGui.GetCursorScreenPos();
+        Vector2 plotOrigin = new(origin.X + leftAxisW, origin.Y + rulerH);
+        Vector2 plotSize = new(MathF.Max(100f, w - leftAxisW), MathF.Max(80f, h - rulerH));
+
+        ImGui.SetCursorScreenPos(origin);
+        ImGui.InvisibleButton("##EulerCurveCanvas", new Vector2(w, h));
+        bool hovered = ImGui.IsItemHovered();
+        var io = ImGui.GetIO();
+        var mouse = io.MousePos;
+
+        float tMin = state.ViewStartTime;
+        float tMax = state.ViewEndTime;
+        float tSpan = MathF.Max(0.05f, tMax - tMin);
+        float vSpan = MathF.Max(1f, _viewMaxVal - _viewMinVal);
+
+        float TimeToX(float t) => plotOrigin.X + ((t - tMin) / tSpan) * plotSize.X;
+        float XToTime(float x) => tMin + ((x - plotOrigin.X) / plotSize.X) * tSpan;
+        float ValToY(float v) => plotOrigin.Y + plotSize.Y - ((v - _viewMinVal) / vSpan) * plotSize.Y;
+        float YToVal(float y) => _viewMinVal + ((plotOrigin.Y + plotSize.Y - y) / plotSize.Y) * vSpan;
+
+        if (hovered && !io.WantTextInput && ImGui.IsKeyPressed(ImGuiKey.F))
+        {
+            state.FrameTimelineToActiveClip();
+            FitEulerValueRange(pts);
+        }
+
+        if (hovered && MathF.Abs(io.MouseWheel) > 1e-4f)
+        {
+            float factor = MathF.Pow(0.86f, io.MouseWheel);
+            if (!io.KeyShift)
+            {
+                float mt = XToTime(mouse.X);
+                float newTSpan = Math.Clamp(tSpan * factor, 0.05f, 120f);
+                float rx = Math.Clamp((mouse.X - plotOrigin.X) / plotSize.X, 0f, 1f);
+                state.ViewStartTime = mt - rx * newTSpan;
+                state.ViewEndTime = state.ViewStartTime + newTSpan;
+            }
+            if (io.KeyShift || io.KeyAlt)
+            {
+                float mv = YToVal(mouse.Y);
+                float newVSpan = Math.Clamp(vSpan * factor, 5f, 2000f);
+                float ry = Math.Clamp((plotOrigin.Y + plotSize.Y - mouse.Y) / plotSize.Y, 0f, 1f);
+                _viewMinVal = mv - ry * newVSpan;
+                _viewMaxVal = _viewMinVal + newVSpan;
+            }
+        }
+
+        if (hovered && ImGui.IsMouseClicked(ImGuiMouseButton.Middle))
+        {
+            _panning = true;
+            _dragStartMouse = mouse;
+            _panStartTMin = state.ViewStartTime; _panStartTMax = state.ViewEndTime;
+            _panStartVMin = _viewMinVal; _panStartVMax = _viewMaxVal;
+        }
+        if (_panning)
+        {
+            if (ImGui.IsMouseDown(ImGuiMouseButton.Middle))
+            {
+                state.ViewStartTime = _panStartTMin - ((mouse.X - _dragStartMouse.X) / plotSize.X) * (_panStartTMax - _panStartTMin);
+                state.ViewEndTime = state.ViewStartTime + (_panStartTMax - _panStartTMin);
+                _viewMinVal = _panStartVMin + ((mouse.Y - _dragStartMouse.Y) / plotSize.Y) * (_panStartVMax - _panStartVMin);
+                _viewMaxVal = _viewMinVal + (_panStartVMax - _panStartVMin);
+            }
+            else _panning = false;
+        }
+
+        if (hovered && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        {
+            if (mouse.Y <= plotOrigin.Y && mouse.X >= plotOrigin.X)
+            {
+                _scrubbing = true;
+                state.IsPlaying = false;
+            }
+            else
+            {
+                float bestD = 10f;
+                int bestAx = -1, bestIdx = -1;
+                for (int i = 0; i < pts.Count; i++)
+                {
+                    float kx = TimeToX(pts[i].Time);
+                    for (int ax = 0; ax < 3; ax++)
+                    {
+                        if (!_axisEnabled[ax]) continue;
+                        float v = ax == 0 ? pts[i].EulerDeg.X : ax == 1 ? pts[i].EulerDeg.Y : pts[i].EulerDeg.Z;
+                        float d = Vector2.Distance(mouse, new Vector2(kx, ValToY(v)));
+                        if (d < bestD) { bestD = d; bestAx = ax; bestIdx = i; }
+                    }
+                }
+                _selectedEulerAxis = bestAx;
+                _selectedEulerKeyIdx = bestIdx;
+                if (bestAx >= 0 && bestIdx >= 0)
+                {
+                    _dragKind = DragTargetKind.Keyframe;
+                    state.History.BeginClipTransaction(clip, "Edit Euler Rotation Key");
+                }
+            }
+        }
+
+        if (_scrubbing)
+        {
+            if (ImGui.IsMouseDown(ImGuiMouseButton.Left))
+            {
+                state.CurrentTime = state.SnapTimeIfEnabled(Math.Clamp(XToTime(mouse.X), 0f, MathF.Max(0.01f, clip.Duration)));
+                state.EvaluateCurrentPose();
+            }
+            else _scrubbing = false;
+        }
+
+        if (_dragKind == DragTargetKind.Keyframe && _selectedEulerAxis >= 0 && _selectedEulerKeyIdx >= 0 && _selectedEulerKeyIdx < pts.Count)
+        {
+            if (ImGui.IsMouseDown(ImGuiMouseButton.Left))
+            {
+                var (t, euler) = pts[_selectedEulerKeyIdx];
+                float newDeg = YToVal(mouse.Y);
+                if (_selectedEulerAxis == 0) euler.X = newDeg;
+                else if (_selectedEulerAxis == 1) euler.Y = newDeg;
+                else euler.Z = newDeg;
+
+                Quaternion qNew = CoordinateSpace.EulerDegreesToQuaternion(euler);
+                track.AddRotationKey(t, qNew, TangentMode.Auto);
+                track.EnsureQuaternionContinuity();
+                ClipEditorOps.RecomputeTrackTangents(track);
+                state.EvaluateCurrentPose();
+                pts = ExtractUnwrappedEulerKeys(track);
+            }
+            else
+            {
+                _dragKind = DragTargetKind.None;
+                state.History.CommitClipTransaction();
+            }
+        }
+
+        var draw = ImGui.GetWindowDrawList();
+        uint bgCol = ImGui.ColorConvertFloat4ToU32(new Vector4(0.075f, 0.085f, 0.105f, 1f));
+        uint rulerBg = ImGui.ColorConvertFloat4ToU32(new Vector4(0.125f, 0.14f, 0.17f, 1f));
+        uint gridCol = ImGui.ColorConvertFloat4ToU32(new Vector4(0.22f, 0.25f, 0.30f, 0.42f));
+        uint zeroAxisCol = ImGui.ColorConvertFloat4ToU32(new Vector4(0.42f, 0.46f, 0.54f, 0.65f));
+        uint borderCol = ImGui.ColorConvertFloat4ToU32(new Vector4(0.24f, 0.27f, 0.33f, 1f));
+        uint textCol = ImGui.ColorConvertFloat4ToU32(new Vector4(0.75f, 0.80f, 0.88f, 1f));
+        uint selCol = ImGui.ColorConvertFloat4ToU32(new Vector4(1.0f, 0.82f, 0.22f, 1f));
+        uint playheadCol = ImGui.ColorConvertFloat4ToU32(new Vector4(1.0f, 0.36f, 0.30f, 1f));
+
+        draw.AddRectFilled(origin, origin + new Vector2(w, h), bgCol);
+        draw.AddRectFilled(origin, origin + new Vector2(w, rulerH), rulerBg);
+        draw.AddRectFilled(origin, origin + new Vector2(leftAxisW, h), rulerBg);
+
+        draw.PushClipRect(plotOrigin, plotOrigin + plotSize, true);
+
+        float valStep = ChooseNiceStep(vSpan, plotSize.Y / 45f);
+        float firstVal = MathF.Floor(_viewMinVal / valStep) * valStep;
+        for (float v = firstVal; v <= _viewMaxVal; v += valStep)
+            draw.AddLine(new Vector2(plotOrigin.X, ValToY(v)), new Vector2(plotOrigin.X + plotSize.X, ValToY(v)), MathF.Abs(v) < 0.01f ? zeroAxisCol : gridCol);
+
+        float timeStep = ChooseNiceStep(tSpan, plotSize.X / 90f);
+        float firstTime = MathF.Floor(tMin / timeStep) * timeStep;
+        for (float t = firstTime; t <= tMax; t += timeStep)
+            draw.AddLine(new Vector2(TimeToX(t), plotOrigin.Y), new Vector2(TimeToX(t), plotOrigin.Y + plotSize.Y), gridCol);
+
+        for (int ax = 0; ax < 3; ax++)
+        {
+            if (!_axisEnabled[ax]) continue;
+            uint col = ImGui.ColorConvertFloat4ToU32(AxisColors[ax]);
+            for (int i = 1; i < pts.Count; i++)
+            {
+                float v0 = ax == 0 ? pts[i - 1].EulerDeg.X : ax == 1 ? pts[i - 1].EulerDeg.Y : pts[i - 1].EulerDeg.Z;
+                float v1 = ax == 0 ? pts[i].EulerDeg.X : ax == 1 ? pts[i].EulerDeg.Y : pts[i].EulerDeg.Z;
+                draw.AddLine(new Vector2(TimeToX(pts[i - 1].Time), ValToY(v0)), new Vector2(TimeToX(pts[i].Time), ValToY(v1)), col, 2.0f);
+            }
+            for (int i = 0; i < pts.Count; i++)
+            {
+                float v = ax == 0 ? pts[i].EulerDeg.X : ax == 1 ? pts[i].EulerDeg.Y : pts[i].EulerDeg.Z;
+                var pt = new Vector2(TimeToX(pts[i].Time), ValToY(v));
+                if (pt.X < plotOrigin.X - 8f || pt.X > plotOrigin.X + plotSize.X + 8f) continue;
+                bool sel = _selectedEulerAxis == ax && _selectedEulerKeyIdx == i;
+                draw.AddCircleFilled(pt, sel ? 5.5f : 3.6f, sel ? selCol : col);
+            }
+        }
+
+        float px = TimeToX(state.CurrentTime);
+        if (px >= plotOrigin.X && px <= plotOrigin.X + plotSize.X)
+            draw.AddLine(new Vector2(px, plotOrigin.Y), new Vector2(px, plotOrigin.Y + plotSize.Y), playheadCol, 2f);
+
+        draw.PopClipRect();
+
+        for (float v = firstVal; v <= _viewMaxVal; v += valStep)
+        {
+            float gy = ValToY(v);
+            if (gy >= plotOrigin.Y && gy <= plotOrigin.Y + plotSize.Y - 12f)
+                draw.AddText(new Vector2(origin.X + 4f, gy - 7f), textCol, $"{v:F0} deg");
+        }
+        float fpsVal = clip.SampleRate > 1f ? clip.SampleRate : 30f;
+        for (float t = firstTime; t <= tMax; t += timeStep)
+        {
+            float gx = TimeToX(t);
+            if (gx >= plotOrigin.X && gx <= plotOrigin.X + plotSize.X - 30f)
+                draw.AddText(new Vector2(gx + 3f, origin.Y + 3f), textCol, $"{(int)MathF.Round(t * fpsVal)}f");
+        }
+
+        draw.AddRect(origin, origin + new Vector2(w, h), borderCol);
     }
 
     private void DrawGraphCanvas(

@@ -92,4 +92,65 @@ public static class PrimitiveMeshBuilder
 
         return (verts.ToArray(), inds.ToArray());
     }
+
+    /// <summary>
+    /// Creates a unit cube centered at origin ([-0.5, 0.5]^3) with crisp flat face normals.
+    /// </summary>
+    public static (SimpleVertex[] Vertices, uint[] Indices) CreateBox()
+    {
+        var verts = new List<SimpleVertex>(24);
+        var inds = new List<uint>(36);
+
+        void AddFace(Vector3 n, Vector3 a, Vector3 b, Vector3 c, Vector3 d)
+        {
+            uint s = (uint)verts.Count;
+            verts.Add(new SimpleVertex(a, n));
+            verts.Add(new SimpleVertex(b, n));
+            verts.Add(new SimpleVertex(c, n));
+            verts.Add(new SimpleVertex(d, n));
+            inds.Add(s); inds.Add(s + 1); inds.Add(s + 2);
+            inds.Add(s); inds.Add(s + 2); inds.Add(s + 3);
+        }
+
+        const float h = 0.5f;
+        AddFace(Vector3.UnitZ, new(-h, -h, h), new(h, -h, h), new(h, h, h), new(-h, h, h));
+        AddFace(-Vector3.UnitZ, new(h, -h, -h), new(-h, -h, -h), new(-h, h, -h), new(h, h, -h));
+        AddFace(Vector3.UnitX, new(h, -h, h), new(h, -h, -h), new(h, h, -h), new(h, h, h));
+        AddFace(-Vector3.UnitX, new(-h, -h, -h), new(-h, -h, h), new(-h, h, h), new(-h, h, -h));
+        AddFace(Vector3.UnitY, new(-h, h, h), new(h, h, h), new(h, h, -h), new(-h, h, -h));
+        AddFace(-Vector3.UnitY, new(-h, -h, -h), new(h, -h, -h), new(h, -h, h), new(-h, -h, h));
+
+        return (verts.ToArray(), inds.ToArray());
+    }
+
+    /// <summary>
+    /// Creates a capped unit cylinder along +Y from Y=0 to Y=1 with radius 1.
+    /// </summary>
+    public static (SimpleVertex[] Vertices, uint[] Indices) CreateCylinder(int slices = 14)
+    {
+        var verts = new List<SimpleVertex>();
+        var inds = new List<uint>();
+
+        for (int i = 0; i <= slices; i++)
+        {
+            float theta = (i / (float)slices) * MathF.PI * 2f;
+            float cx = MathF.Cos(theta);
+            float sz = MathF.Sin(theta);
+            var n = new Vector3(cx, 0f, sz);
+            verts.Add(new SimpleVertex(new Vector3(cx, 0f, sz), n));
+            verts.Add(new SimpleVertex(new Vector3(cx, 1f, sz), n));
+        }
+
+        for (int i = 0; i < slices; i++)
+        {
+            uint a = (uint)(i * 2);
+            uint b = a + 1;
+            uint c = a + 2;
+            uint d = a + 3;
+            inds.Add(a); inds.Add(c); inds.Add(b);
+            inds.Add(b); inds.Add(c); inds.Add(d);
+        }
+
+        return (verts.ToArray(), inds.ToArray());
+    }
 }

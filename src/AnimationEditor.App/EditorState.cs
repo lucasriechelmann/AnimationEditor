@@ -67,6 +67,16 @@ public sealed class EditorState
     public PoseSnapshot? CopiedPose { get; set; }
     public List<PoseSnapshot> PoseLibrary { get; } = new();
 
+    // Props, Foot-Slide Analysis, and Clip Crossfade Transition Sequencer
+    public List<PropAttachment> AttachedProps { get; } = new();
+    public List<FootSlideFrame> LastFootSlideAnalysis { get; } = new();
+    public int AnalyzedFootBoneIndex { get; set; } = -1;
+
+    public List<TransitionSegment> TransitionQueue { get; } = new();
+    public bool IsPlayingTransitionSequence { get; set; } = false;
+    public int TransitionCurrentSegment { get; set; } = 0;
+    public float TransitionSegmentTime { get; set; } = 0f;
+
     public Rig? ActiveRig { get; private set; }
     public PoseState? CurrentPose { get; private set; }
     public List<AnimationClip> Clips { get; } = new();
@@ -167,6 +177,10 @@ public sealed class EditorState
         IkPins.Clear();
         SelectedIkPinIndex = -1;
         PoseLibrary.Clear();
+        AttachedProps.Clear();
+        LastFootSlideAnalysis.Clear();
+        TransitionQueue.Clear();
+        IsPlayingTransitionSequence = false;
         History.Clear();
         FrameTimelineToActiveClip();
         RecentWarnings.Clear();
@@ -381,6 +395,12 @@ public sealed class EditorState
 
     public void UpdatePlayback(float dt)
     {
+        if (IsPlayingTransitionSequence && ActiveRig != null && CurrentPose != null && TransitionQueue.Count >= 2)
+        {
+            UpdateTransitionSequencePlayback(dt);
+            return;
+        }
+
         var clip = ActiveClip;
         if (IsPlaying && clip != null && clip.Duration > 1e-5f)
         {
@@ -568,6 +588,57 @@ public sealed class EditorState
         snapshot.Apply(ActiveRig, CurrentPose, blend);
         if (AutoKeyEnabled && ActiveClip != null) KeyAllBones();
         StatusMessage = $"Applied pose '{snapshot.Name}' ({blend * 100f:F0}%).";
+    }
+
+    private void UpdateTransitionSequencePlayback(float dt)
+    {
+        if (ActiveRig == null || CurrentPose == null || TransitionQueue.Count == 0)
+        {
+            IsPlayingTransitionSequence = false;
+            return;
+        }
+
+        TransitionCurrentSegment %= TransitionQueue.Count;
+        var curSeg = TransitionQueue[TransitionCurrentSegment];
+        var nextSeg = TransitionQueue[(TransitionCurrentSegment + 1) % TransitionQueue.Count];
+        if (curSeg.ClipIndex < 0 || curSeg.ClipIndex >= Clips.Count || nextSeg.ClipIndex < 0 || nextSeg.ClipIndex >= Clips.Count)
+        {
+            IsPlayingTransitionSequence = false;
+            return;
+        }
+
+        var clipA = Clips[curSeg.ClipIndex];
+        var clipB = Clips[nextSeg.ClipIndex];
+        float durA = MathF.Max(0.1f, clipA.Duration);
+        float fadeDur = Math.Clamp(curSeg.CrossfadeDuration, 0.02f, durA * 0.5f);
+
+        TransitionSegmentTime += dt * PlaybackSpeed;
+        if (TransitionSegmentTime >= durA)
+        {
+            TransitionSegmentTime -= durA;
+            TransitionCurrentSegment = (TransitionCurrentSegment + 1) % TransitionQueue.Count;
+            curSeg = TransitionQueue[TransitionCurrentSegment];
+            nextSeg = TransitionQueue[(TransitionCurrentSegment + 1) % TransitionQueue.Count];
+            clipA = Clips[curSeg.ClipIndex];
+            clipB = Clips[nextSeg.ClipIndex];
+            durA = MathF.Max(0.1f, clipA.Duration);
+            fadeDur = Math.Clamp(curSeg.CrossfadeDuration, 0.02f, durA * 0.5f);
+        }
+
+        float fadeStart = durA - fadeDur;
+        if (TransitionSegmentTime >= fadeStart)
+        {
+            float alpha = (TransitionSegmentTime - fadeStart) / fadeDur;
+            float timeB = Math.Clamp(TransitionSegmentTime - fadeStart, 0f, clipB.Duration);
+            ClipBlender.EvaluateCrossfade(ActiveRig, clipA, TransitionSegmentTime, clipB, timeB, alpha, CurrentPose, EvaluationOptions);
+        }
+        else
+        {
+            PoseEvaluator.Evaluate(ActiveRig, clipA, TransitionSegmentTime, CurrentPose, EvaluationOptions);
+        }
+
+        ActiveClipIndex = curSeg.ClipIndex;
+        CurrentTime = TransitionSegmentTime;
     }
 
     public int CountMatchedTracks(AnimationClip clip)

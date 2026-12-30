@@ -85,7 +85,18 @@ public sealed class UnityAnimCodec : IAssetImporter, IAnimationExporter
             }
         }
 
-        sb.AppendLine("  m_FloatCurves: []");
+        if (clip.FloatCurves.Count == 0)
+        {
+            sb.AppendLine("  m_FloatCurves: []");
+        }
+        else
+        {
+            sb.AppendLine("  m_FloatCurves:");
+            foreach (var fc in clip.FloatCurves)
+            {
+                WriteScalarFloatCurve(sb, fc);
+            }
+        }
         sb.AppendLine("  m_PPtrCurves: []");
         sb.AppendLine($"  m_SampleRate: {F(clip.SampleRate > 1f ? clip.SampleRate : 30f)}");
         sb.AppendLine("  m_WrapMode: 0");
@@ -213,6 +224,36 @@ public sealed class UnityAnimCodec : IAssetImporter, IAnimationExporter
         sb.AppendLine($"    path: {EscapeYamlScalar(unityPath)}");
     }
 
+    private static void WriteScalarFloatCurve(StringBuilder sb, CustomFloatCurve fc)
+    {
+        sb.AppendLine("  - serializedVersion: 2");
+        sb.AppendLine("    curve:");
+        sb.AppendLine("      serializedVersion: 2");
+        sb.AppendLine("      m_Curve:");
+        for (int i = 0; i < fc.Curve.Count; i++)
+        {
+            var k = fc.Curve[i];
+            int weightedMode = k.Weighted ? 3 : 0;
+            sb.AppendLine("      - serializedVersion: 3");
+            sb.AppendLine($"        time: {F(k.Time)}");
+            sb.AppendLine($"        value: {F(k.Value)}");
+            sb.AppendLine($"        inSlope: {F(k.InTangent)}");
+            sb.AppendLine($"        outSlope: {F(k.OutTangent)}");
+            sb.AppendLine("        tangentMode: 0");
+            sb.AppendLine($"        weightedMode: {weightedMode}");
+            sb.AppendLine($"        inWeight: {F(k.InWeight)}");
+            sb.AppendLine($"        outWeight: {F(k.OutWeight)}");
+        }
+        sb.AppendLine("      m_PreInfinity: 2");
+        sb.AppendLine("      m_PostInfinity: 2");
+        sb.AppendLine("      m_RotationOrder: 4");
+        sb.AppendLine($"    attribute: {EscapeYamlScalar(fc.Name)}");
+        sb.AppendLine($"    path: {EscapeYamlScalar(fc.Path)}");
+        sb.AppendLine("    classID: 95");
+        sb.AppendLine("    script: {fileID: 0}");
+        sb.AppendLine("    flags: 0");
+    }
+
     public AssetImportResult Import(string filePath)
     {
         if (!File.Exists(filePath))
@@ -234,6 +275,8 @@ public sealed class UnityAnimCodec : IAssetImporter, IAnimationExporter
         var pendingKeys = new List<UnityRawKey>();
         UnityRawKey? currentKey = null;
         AnimationEventMarker? currentEvent = null;
+        string pendingFloatAttribute = string.Empty;
+        string pendingFloatPath = string.Empty;
 
         void FlushCurrentKey()
         {
@@ -303,6 +346,33 @@ public sealed class UnityAnimCodec : IAssetImporter, IAnimationExporter
             pendingKeys.Clear();
         }
 
+        void CommitFloatCurve()
+        {
+            FlushCurrentKey();
+            if (pendingKeys.Count == 0 || string.IsNullOrEmpty(pendingFloatAttribute))
+            {
+                pendingKeys.Clear();
+                pendingFloatAttribute = string.Empty;
+                pendingFloatPath = string.Empty;
+                return;
+            }
+
+            var fc = new CustomFloatCurve
+            {
+                Name = pendingFloatAttribute,
+                Path = pendingFloatPath
+            };
+            foreach (var k in pendingKeys)
+            {
+                bool weighted = k.WeightedMode != 0;
+                fc.Curve.AddKey(new Keyframe(k.Time, k.Val.X, k.InSlope.X, k.OutSlope.X, TangentMode.Free, k.InWeight.X, k.OutWeight.X, weighted));
+            }
+            clip.FloatCurves.Add(fc);
+            pendingKeys.Clear();
+            pendingFloatAttribute = string.Empty;
+            pendingFloatPath = string.Empty;
+        }
+
         foreach (string rawLine in lines)
         {
             string trimmed = rawLine.Trim();
@@ -313,6 +383,7 @@ public sealed class UnityAnimCodec : IAssetImporter, IAnimationExporter
             // Top-level AnimationClip properties (indent == 2)
             if (indent == 2 && !trimmed.StartsWith('-'))
             {
+                if (section == "m_FloatCurves") CommitFloatCurve();
                 FlushCurrentKey();
                 if (currentEvent != null) { clip.Events.Add(currentEvent); currentEvent = null; }
 
@@ -328,6 +399,8 @@ public sealed class UnityAnimCodec : IAssetImporter, IAnimationExporter
                     section = trimmed.EndsWith("[]") ? "" : "m_PositionCurves";
                 else if (trimmed.StartsWith("m_ScaleCurves:"))
                     section = trimmed.EndsWith("[]") ? "" : "m_ScaleCurves";
+                else if (trimmed.StartsWith("m_FloatCurves:"))
+                    section = trimmed.EndsWith("[]") ? "" : "m_FloatCurves";
                 else if (trimmed.StartsWith("m_AnimationClipSettings:"))
                     section = "m_AnimationClipSettings";
                 else if (trimmed.StartsWith("m_Events:"))
@@ -335,6 +408,56 @@ public sealed class UnityAnimCodec : IAssetImporter, IAnimationExporter
                 else
                     section = string.Empty;
 
+                continue;
+            }
+
+            if (section == "m_FloatCurves")
+            {
+                if ((trimmed.StartsWith("- serializedVersion:") && indent == 2) || (trimmed.StartsWith("- curve:") && indent == 2))
+                {
+                    CommitFloatCurve();
+                }
+                else if (trimmed.StartsWith("- serializedVersion:") && indent >= 6)
+                {
+                    FlushCurrentKey();
+                    currentKey = UnityRawKey.Default();
+                }
+                else if (trimmed.StartsWith("time:") && currentKey.HasValue)
+                {
+                    var k = currentKey.Value; k.Time = ParseFloat(trimmed["time:".Length..], 0f); currentKey = k;
+                }
+                else if (trimmed.StartsWith("value:") && currentKey.HasValue)
+                {
+                    var k = currentKey.Value; k.Val = new Vector4(ParseFloat(trimmed["value:".Length..], 0f), 0, 0, 0); currentKey = k;
+                }
+                else if (trimmed.StartsWith("inSlope:") && currentKey.HasValue)
+                {
+                    var k = currentKey.Value; k.InSlope = new Vector4(ParseFloat(trimmed["inSlope:".Length..], 0f), 0, 0, 0); currentKey = k;
+                }
+                else if (trimmed.StartsWith("outSlope:") && currentKey.HasValue)
+                {
+                    var k = currentKey.Value; k.OutSlope = new Vector4(ParseFloat(trimmed["outSlope:".Length..], 0f), 0, 0, 0); currentKey = k;
+                }
+                else if (trimmed.StartsWith("weightedMode:") && currentKey.HasValue)
+                {
+                    var k = currentKey.Value; if (int.TryParse(trimmed["weightedMode:".Length..].Trim(), out int wm)) k.WeightedMode = wm; currentKey = k;
+                }
+                else if (trimmed.StartsWith("inWeight:") && currentKey.HasValue)
+                {
+                    var k = currentKey.Value; k.InWeight = new Vector4(ParseFloat(trimmed["inWeight:".Length..], 1f / 3f), 0, 0, 0); currentKey = k;
+                }
+                else if (trimmed.StartsWith("outWeight:") && currentKey.HasValue)
+                {
+                    var k = currentKey.Value; k.OutWeight = new Vector4(ParseFloat(trimmed["outWeight:".Length..], 1f / 3f), 0, 0, 0); currentKey = k;
+                }
+                else if (trimmed.StartsWith("attribute:") && indent == 4)
+                {
+                    pendingFloatAttribute = UnescapeYamlScalar(trimmed["attribute:".Length..]);
+                }
+                else if (trimmed.StartsWith("path:") && indent == 4)
+                {
+                    pendingFloatPath = UnescapeYamlScalar(trimmed["path:".Length..]);
+                }
                 continue;
             }
 
