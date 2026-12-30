@@ -2,6 +2,8 @@
 
 A native **C# (.NET 11)** desktop 3D skeletal animation studio built on an **engine-agnostic core** with first-class **Unity**, **glTF/GLB**, and **FBX** workflows.
 
+> **New to 3D animation?** Read the complete step-by-step **[Beginner's Animation & Unity Workflow Guide (GUIDE.md)](GUIDE.md)**.
+
 ## Features
 
 - **Fast 3D Previewer (OpenGL 3.3 / Silk.NET):**
