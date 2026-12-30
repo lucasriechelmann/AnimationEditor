@@ -51,6 +51,32 @@ public class FbxSampleImportTests
 
         // Sample every 10% of the clip and verify all bone matrices are finite
         var pose = new PoseState(result.Rig.Bones.Count);
+        var bindPose = new PoseState(result.Rig.Bones.Count);
+        PoseEvaluator.Evaluate(result.Rig, null, 0f, bindPose);
+        PoseEvaluator.Evaluate(result.Rig, clip, 0f, pose);
+        for (int b = 0; b < Math.Min(10, result.Rig.Bones.Count); b++)
+        {
+            var bn = result.Rig.Bones[b];
+            var bp = bindPose.WorldMatrices[b].Translation;
+            var ap = pose.WorldMatrices[b].Translation;
+            var tr = clip.FindTrack(bn.Path);
+            string trInfo = tr != null
+                ? $"P={tr.HasPosition}({tr.EvaluatePosition(0, bn.LocalBindPosition).X:F2},{tr.EvaluatePosition(0, bn.LocalBindPosition).Y:F2},{tr.EvaluatePosition(0, bn.LocalBindPosition).Z:F2}),R={tr.HasRotation}({tr.EvaluateRotation(0, bn.LocalBindRotation).X:F2},{tr.EvaluateRotation(0, bn.LocalBindRotation).Y:F2},{tr.EvaluateRotation(0, bn.LocalBindRotation).Z:F2},{tr.EvaluateRotation(0, bn.LocalBindRotation).W:F2})"
+                : "none";
+            _output.WriteLine($"  [{b}] {bn.Name} (p={bn.ParentIndex}) BindW=({bp.X:F2},{bp.Y:F2},{bp.Z:F2}) Anim0W=({ap.X:F2},{ap.Y:F2},{ap.Z:F2}) BindQ=({bn.LocalBindRotation.X:F2},{bn.LocalBindRotation.Y:F2},{bn.LocalBindRotation.Z:F2},{bn.LocalBindRotation.W:F2}) Track={trInfo}");
+        }
+
+        // Verify animation stands upright on frame 0 (Head Y is well above Pelvis/Feet Y, not lying flat on Z)
+        int headIdx = result.Rig.ResolveBoneIndex("humanoid_ Head");
+        int pelvisIdx = result.Rig.ResolveBoneIndex("humanoid_ Pelvis");
+        if (headIdx >= 0 && pelvisIdx >= 0)
+        {
+            var headPos = pose.WorldMatrices[headIdx].Translation;
+            var pelvisPos = pose.WorldMatrices[pelvisIdx].Translation;
+            Assert.True(headPos.Y > 1.2f, $"Expected standing character Head.Y > 1.2m, got {headPos}");
+            Assert.True(headPos.Y > pelvisPos.Y + 0.4f, $"Expected Head.Y ({headPos.Y:F2}) above Pelvis.Y ({pelvisPos.Y:F2})");
+        }
+
         for (int step = 0; step <= 10; step++)
         {
             float t = clip.Duration * (step / 10f);

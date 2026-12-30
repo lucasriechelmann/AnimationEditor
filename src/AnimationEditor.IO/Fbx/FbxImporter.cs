@@ -23,7 +23,12 @@ public sealed class FbxImporter : IAssetImporter
 
         using var assimp = AssimpApi.GetApi();
 
-        // Preserve FBX pre/post-rotation nodes so complex Unity/Maya/Mixamo rigs animate identically
+        // Collapse synthetic _$AssimpFbx$_PreRotation/_Rotation/_Translation pivot nodes so
+        // FBX pre-rotations are applied once (never double-applied with animation channels)
+        // and rigs of any type (biped, quadruped, prop) import with clean upright orientation.
+        PropertyStore* props = assimp.CreatePropertyStore();
+        assimp.SetImportPropertyInteger(props, "IMPORT_FBX_PRESERVE_PIVOTS", 0);
+
         uint flags = (uint)(
             PostProcessSteps.Triangulate |
             PostProcessSteps.GenerateSmoothNormals |
@@ -31,7 +36,15 @@ public sealed class FbxImporter : IAssetImporter
             PostProcessSteps.JoinIdenticalVertices |
             PostProcessSteps.SortByPrimitiveType);
 
-        AssimpScene* scene = assimp.ImportFile(filePath, flags);
+        AssimpScene* scene;
+        try
+        {
+            scene = assimp.ImportFileExWithProperties(filePath, flags, null, props);
+        }
+        finally
+        {
+            assimp.ReleasePropertyStore(props);
+        }
         if (scene == null || scene->MRootNode == null)
         {
             string err = assimp.GetErrorStringS();
