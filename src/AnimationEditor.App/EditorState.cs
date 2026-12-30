@@ -101,7 +101,8 @@ public sealed class EditorState
         string? fbxDir = FindSampleFbxDirectory();
         if (fbxDir != null)
         {
-            var files = Directory.GetFiles(fbxDir, "*.fbx", SearchOption.TopDirectoryOnly)
+            var files = Directory.EnumerateFiles(fbxDir, "*", SearchOption.TopDirectoryOnly)
+                .Where(f => f.EndsWith(".fbx", StringComparison.OrdinalIgnoreCase))
                 .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
 

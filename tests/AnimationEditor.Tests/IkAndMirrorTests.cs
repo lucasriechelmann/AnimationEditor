@@ -15,6 +15,18 @@ public class IkAndMirrorTests
 
     public IkAndMirrorTests(ITestOutputHelper output) => _output = output;
 
+    private static string FindSampleFbx(string fileName)
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null)
+        {
+            string candidate = Path.Combine(dir.FullName, "Fbx", fileName);
+            if (File.Exists(candidate)) return candidate;
+            dir = dir.Parent;
+        }
+        return Path.Combine("Fbx", fileName);
+    }
+
     [Fact]
     public void TwoBoneIk_ReachesReachableTargetAndPreservesBoneLengths()
     {
@@ -93,7 +105,7 @@ public class IkAndMirrorTests
     [Fact]
     public void PoseMirror_AutoDetectsSymmetryPairsOnSampleFbxRig()
     {
-        string sample = @"C:\Git\AnimationEditor\Fbx\Humanoid@WalkForwardUnarmed.FBX";
+        string sample = FindSampleFbx("Humanoid@WalkForwardUnarmed.FBX");
         if (!File.Exists(sample)) return;
 
         var res = new AssetImportService().Import(sample);

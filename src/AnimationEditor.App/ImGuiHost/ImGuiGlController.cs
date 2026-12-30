@@ -74,15 +74,29 @@ public sealed unsafe class ImGuiGlController : IDisposable
 
     private static void ConfigureFonts(ImGuiIOPtr io)
     {
-        string segoe = @"C:\Windows\Fonts\segoeui.ttf";
-        if (File.Exists(segoe))
+        string[] fontCandidates =
+        [
+            @"C:\Windows\Fonts\segoeui.ttf",
+            "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+            "/usr/share/fonts/truetype/ubuntu/Ubuntu[wdth,wght].ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/System/Library/Fonts/SFNS.ttf",
+            "/System/Library/Fonts/Supplemental/Arial.ttf"
+        ];
+
+        foreach (string path in fontCandidates)
         {
-            io.Fonts.AddFontFromFileTTF(segoe, 16.0f);
+            if (File.Exists(path))
+            {
+                io.Fonts.AddFontFromFileTTF(path, 16.0f);
+                return;
+            }
         }
-        else
-        {
-            io.Fonts.AddFontDefault();
-        }
+
+        io.Fonts.AddFontDefault();
     }
 
     private static void ApplyDarkStudioTheme()

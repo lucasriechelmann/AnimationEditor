@@ -25,11 +25,27 @@ A native **C# (.NET 11)** desktop 3D skeletal animation studio built on an **eng
 - [.NET 11 SDK](https://dotnet.microsoft.com/)
 - OpenGL 3.3+ compatible GPU
 
+### Windows
 ```bash
 dotnet build AnimationEditor.sln
 dotnet test AnimationEditor.sln
 dotnet run --project src/AnimationEditor.App/AnimationEditor.App.csproj
 ```
+
+### Ubuntu / Linux
+Install the OpenGL, GLFW, and GTK file dialog (`zenity`) runtime libraries if not already present:
+```bash
+sudo apt update
+sudo apt install -y libglfw3 libgl1 zenity
+```
+Then build and run:
+```bash
+dotnet build AnimationEditor.sln
+dotnet test AnimationEditor.sln
+dotnet run --project src/AnimationEditor.App/AnimationEditor.App.csproj
+```
+
+> **Tip (Wayland):** If you run Ubuntu on Wayland and want XWayland fallback for GLFW windowing, launch with `SDL_VIDEODRIVER=x11` or standard X11 session if needed. Open/Save dialogs use `zenity` (GNOME default) with automatic `kdialog` fallback on KDE, and preferences save to `~/.local/share/AnimationEditor/settings.json`.
 
 ## License
 
